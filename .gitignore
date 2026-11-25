@@ -1,0 +1,6 @@
+/cachequorum
+/cachequorum.exe
+/.verification-source.sha256
+/.author-probes/
+/checksums.log
+__pycache__/
