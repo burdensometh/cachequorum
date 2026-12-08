@@ -112,6 +112,7 @@ func (s *Service) ops() http.Handler {
 	ops.HandleFunc("GET /ops/origins", s.compareOrigins)
 	ops.HandleFunc("GET /ops/dependencies", s.mirrorHealth)
 	ops.HandleFunc("GET /ops/decision/{key}", s.explain)
+	ops.HandleFunc("GET /ops/disputes", s.disputes)
 	ops.HandleFunc("GET /ops/metrics", s.metricPage)
 	ops.HandleFunc("GET /ops/backoffs", s.backoffs)
 	ops.HandleFunc("GET /ops/policy", s.getPolicy)

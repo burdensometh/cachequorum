@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -32,6 +33,7 @@ type Selection struct {
 	Revision uint64
 	Prefix   string
 	Err      error
+	Dispute  *Dispute
 }
 
 func (s Selection) Valid() bool { return s.Lease != nil }
@@ -65,11 +67,38 @@ func choose(store *disk.Store, key string, q Requirement, c policy.Settings, bas
 	}
 	return base
 }
+
+// applyDispute enforces the quarantine rules on a candidate selection:
+// a body belonging to a disputed generation is never served, while an earlier
+// verified generation served as a degraded fallback is explicitly marked as
+// an old generation under an active dispute.
+func (e *Engine) applyDispute(key string, sel *Selection) {
+	if sel == nil || sel.Lease == nil {
+		return
+	}
+	generation := sel.Lease.Version.Generation
+	if dispute := e.disputeForGeneration(key, generation); dispute != nil {
+		_ = sel.Lease.Close()
+		sel.Lease = nil
+		sel.Status = ""
+		sel.Age = 0
+		sel.Dispute = dispute
+		sel.Refresh = CodeDispute
+		sel.Err = DisputeError(dispute)
+		return
+	}
+	if dispute := e.oldGenerationDispute(key, generation); dispute != nil {
+		sel.Status = StatusOldGeneration
+		sel.Dispute = dispute
+	}
+}
+
 func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selection {
 	revision, c, prefix := e.policies.Resolve(key)
 	base := Selection{Revision: revision, Prefix: prefix, Refresh: "none"}
 	keepStale := q.Mode == Cached || q.Mode == Available && c.StaleOnError
 	current := choose(e.store, key, q, c, base, keepStale)
+	e.applyDispute(key, &current)
 	if q.Mode == Cached || current.Valid() && current.Status == "fresh" {
 		return current
 	}
@@ -83,6 +112,9 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 		base.Err = enqueue.Err
 		if enqueue.Failure.Code != "" {
 			base.Refresh = enqueue.Failure.Code
+		}
+		if errors.Is(base.Err, contract.ErrDisputed) {
+			base.Dispute = e.Dispute(key)
 		}
 		return base
 	}
@@ -101,11 +133,15 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	}
 	base.Refresh = result.Code
 	current = choose(e.store, key, q, c, base, keepStale)
+	e.applyDispute(key, &current)
 	if current.Valid() {
 		return current
 	}
 	if result.Err != nil {
 		current.Err = result.Err
+	}
+	if errors.Is(current.Err, contract.ErrDisputed) {
+		current.Dispute = e.Dispute(key)
 	}
 	return current
 }

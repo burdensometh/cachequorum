@@ -27,10 +27,15 @@ var (
 	ErrInvalid     = errors.New("invalid input")
 	ErrMissing     = errors.New("artifact not found")
 	ErrConflict    = errors.New("artifact conflict")
+	ErrDisputed    = errors.New("generation disputed by contradictory mirror bytes")
 	ErrLimit       = errors.New("resource limit")
 	ErrUnavailable = errors.New("source unavailable")
 	ErrCorrupt     = errors.New("artifact failed verification")
 )
+
+// DisputeCode is the stable JSON error code used when a read or refresh
+// touches a generation whose mirrors returned different bytes.
+const DisputeCode = "generation-disputed"
 
 type Artifact struct {
 	Key        string    `json:"key"`

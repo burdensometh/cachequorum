@@ -48,6 +48,8 @@ func ReplyError(w http.ResponseWriter, err error) {
 		status, code = http.StatusNotFound, "missing"
 	case errors.Is(err, ErrInvalid):
 		status, code = http.StatusBadRequest, "invalid"
+	case errors.Is(err, ErrDisputed):
+		status, code = http.StatusConflict, DisputeCode
 	case errors.Is(err, ErrConflict):
 		status, code = http.StatusConflict, "conflict"
 	case errors.Is(err, ErrLimit):

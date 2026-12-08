@@ -68,9 +68,23 @@ func (e *Engine) run(job *Job) Result {
 	probe, cancel := context.WithTimeout(e.ctx, job.config.ProbeTime())
 	votes := e.ballot(probe, job)
 	cancel()
+	now := time.Now().UTC()
+	if dispute := DetectDispute(job.Key, votes, job.revision, now); dispute != nil {
+		recorded := e.rememberDispute(dispute)
+		e.metrics.Add("dispute", "generation", "detected", 0, 0)
+		e.events.Add(observe.Event{Kind: "dispute", Key: job.Key, Outcome: "detected",
+			Generation: recorded.Generation, Revision: job.revision, Detail: recorded.describeVariants()})
+		return Result{Code: CodeDispute, Err: DisputeError(recorded)}
+	}
 	group, failure := selectWinner(votes, job.config.Quorum, current)
 	if failure.Err != nil {
 		return failure
+	}
+	if dispute := e.disputeForGeneration(job.Key, group.meta.Generation); dispute != nil {
+		e.metrics.Add("dispute", "generation", "reaffirmed", 0, 0)
+		e.events.Add(observe.Event{Kind: "dispute", Key: job.Key, Outcome: "reaffirmed",
+			Generation: dispute.Generation, Revision: job.revision, Detail: dispute.describeVariants()})
+		return Result{Code: CodeDispute, Err: DisputeError(dispute)}
 	}
 	v := contract.Version{Artifact: group.meta, PolicyRevision: job.revision, Sources: make([]string, 0, len(group.voters))}
 	for _, vote := range group.voters {
@@ -94,6 +108,11 @@ func (e *Engine) run(job *Job) Result {
 	v.Verified = time.Now().UTC()
 	if err := e.store.Install(v, staged); err != nil {
 		return Result{Code: CodeCommit, Err: err}
+	}
+	if e.resolveDispute(job.Key, v.Generation) {
+		e.metrics.Add("dispute", "generation", "resolved", 0, 0)
+		e.events.Add(observe.Event{Kind: "dispute", Key: job.Key, Outcome: "resolved",
+			Generation: v.Generation, Revision: job.revision})
 	}
 	return Result{Code: CodeOK, Version: v}
 }

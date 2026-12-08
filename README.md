@@ -10,6 +10,7 @@ Use Go 1.23 or newer and the standard library. The demonstration needs Linux and
 go test -count=1 ./...
 go build -trimpath -o /tmp/cachequorum ./cmd/cachequorum
 python3 -B scripts/smoke.py --binary /tmp/cachequorum
+python3 -B scripts/dispute.py --binary /tmp/cachequorum
 ```
 
 The demo starts three mirror processes and one cache process with separately assigned loopback ports. It writes reproducible binary contents, checks hashes, changes profiles and policy, and keeps two readers connected during recovery. It prints original connection and process identities, mirror requests and bytes, physical file count, and Linux process I/O.
@@ -45,6 +46,14 @@ Use `mode=available` (the default), `mode=fresh`, or `mode=cached`. A fresh hit 
 
 Read headers include `X-Cq-Generation`, `X-Cq-SHA256`, `X-Cq-Sources`, `X-Cq-Age-Ms`, `X-Cq-Verified` and `X-Cq-Freshness`. Age is measured since the last successful verification. `X-Cq-Policy` identifies the read policy and `X-Cq-Verified-Policy` the verification policy. `X-Cq-Connection` and `X-Cq-Pid` let independent clients verify continuity. A policy change governs subsequent refresh admission. A queued or running refresh uses the revision captured when the job was accepted. Prefix rules choose the longest matching prefix.
 
+### Disputed generations
+
+When a ballot finds that mirrors return different size/SHA-256 bytes for the **same** key and generation, the cache quarantines that generation for the key and records the observed variants and their sources (events with kind `dispute`, metrics group `dispute`, and `GET /ops/disputes`; `/ops/decision/{key}` embeds the active dispute). The disputed generation is never downloaded as a winner, installed, or counted as a successful verification, and a later ballot that happens to agree on it does not lift the quarantine.
+
+Once a generation is disputed, every read that names it explicitly fails with `409 Conflict` and JSON code `generation-disputed` (response headers `X-Cq-Disputed-Generation` and `X-Cq-Dispute`): this includes `mode=...&min_generation=<g>` selections and conditional requests carrying the generation's ETag in `If-Match`, `If-None-Match` (or a strong `If-Range`), for GET and HEAD. The disputed body is never returned and a conditional match for that generation is never answered `304`.
+
+A degraded read that can use an earlier verified generation still inside the effective age limit (default `mode=available` with `stale_on_error`, or `mode=cached`) serves that older body with `200`, keeps its original `X-Cq-Verified` timestamp and `X-Cq-Generation`, and marks `X-Cq-Freshness: old-generation` plus `X-Cq-Disputed-Generation`. Conditional and range processing then apply to the actually served old generation. The quarantine is per key: other keys keep serving normally. After a subsequent **higher** generation reaches the configured vote count and its downloaded body passes SHA-256 verification and install, the dispute is resolved (a `dispute` event with outcome `resolved`), and reads on the same connections return the fresh higher generation again.
+
 ## Operator endpoints
 
 | Path | Behavior |
@@ -57,6 +66,7 @@ Read headers include `X-Cq-Generation`, `X-Cq-SHA256`, `X-Cq-Sources`, `X-Cq-Age
 | `GET /ops/dependencies` | Contact and identify the three mirror control processes. |
 | `GET /ops/origins` | Compare mirror inventories to the cache without refreshing. Follow `next` after a complete page. A partial result leaves the shared cursor unchanged. |
 | `GET /ops/decision/{key}` | Preview read eligibility and refresh admission without contacting mirrors. |
+| `GET /ops/disputes` | List keys with an active same-generation byte dispute, the quarantined generations and each observed byte variant with its mirror sources. |
 | `GET /ops/backoffs` | Show which keys are temporarily waiting before another attempt. |
 | `PATCH /ops/policy` | Apply `if_revision`, `patch`, optional `rules` and `note` as a compare-and-swap. |
 | `GET /ops/policy/history` | List retained policy revisions. `POST /ops/policy/rollback` restores settings from `from_revision` as a new revision subject to `if_revision`. |

@@ -13,6 +13,7 @@ type Explanation struct {
 	Revision       uint64            `json:"policy_revision"`
 	MatchedPrefix  string            `json:"matched_prefix,omitempty"`
 	Cached         *contract.Version `json:"cached,omitempty"`
+	Dispute        *Dispute          `json:"dispute,omitempty"`
 	BodyPresent    bool              `json:"body_present"`
 	AgeMS          *int64            `json:"age_ms,omitempty"`
 	FreshWithinMS  int64             `json:"fresh_within_ms"`
@@ -33,7 +34,7 @@ func (e *Engine) Explain(key string, q Requirement) Explanation {
 	out := Explanation{At: now.UTC(), Key: key, Mode: q.Mode, Revision: rev, MatchedPrefix: prefix,
 		FreshWithinMS: freshness.Milliseconds(), StaleWithinMS: staleness.Milliseconds(),
 		WaitMS:      durationLimit(p.ReadWait(), q.WaitLimit).Milliseconds(),
-		LocalChoice: "none", RefreshEnabled: p.Enabled, Admission: "none"}
+		LocalChoice: "none", RefreshEnabled: p.Enabled, Admission: "none", Dispute: e.Dispute(key)}
 	current, ok := e.store.Current(key)
 	if !ok {
 		out.Reason = "no-current"
@@ -57,6 +58,11 @@ func (e *Engine) Explain(key string, q Requirement) Explanation {
 		default:
 			out.Reason = "age-exceeded"
 		}
+	}
+	if out.Dispute != nil && q.MinGeneration >= out.Dispute.Generation &&
+		(out.Cached == nil || out.Cached.Generation < out.Dispute.Generation) {
+		out.Reason = CodeDispute
+		out.LocalChoice = "none"
 	}
 	if q.Mode == Cached || out.LocalChoice == "fresh" {
 		return out

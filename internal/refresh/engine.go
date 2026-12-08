@@ -63,6 +63,7 @@ type Status struct {
 	Running  int             `json:"running"`
 	Pending  int             `json:"pending"`
 	Backoffs int             `json:"backoffs"`
+	Disputes int             `json:"disputes"`
 	Sources  []mirror.Source `json:"sources"`
 	Jobs     []JobView       `json:"jobs"`
 }
@@ -88,20 +89,23 @@ type Engine struct {
 	jobs     map[string]*Job
 	active   int
 	blocked  map[string]Failure
+	disputes map[string]*Dispute
 	stopped  bool
 }
 
 func New(store *disk.Store, p *policy.Manager, sources []mirror.Source, events *observe.Events, metrics *observe.Metrics) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Engine{store: store, policies: p, sources: append([]mirror.Source(nil), sources...), client: mirror.NewClient(),
-		events: events, metrics: metrics, ctx: ctx, cancel: cancel, jobs: make(map[string]*Job), blocked: make(map[string]Failure)}
+		events: events, metrics: metrics, ctx: ctx, cancel: cancel, jobs: make(map[string]*Job), blocked: make(map[string]Failure),
+		disputes: make(map[string]*Dispute)}
 }
 func (e *Engine) Status() Status {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.pruneBlocked(time.Now())
-	s := Status{Running: e.active, Pending: len(e.pending), Backoffs: len(e.blocked), Sources: append([]mirror.Source(nil), e.sources...),
-		Jobs: make([]JobView, 0, len(e.jobs))}
+	s := Status{Running: e.active, Pending: len(e.pending), Backoffs: len(e.blocked), Disputes: len(e.disputes),
+		Sources: append([]mirror.Source(nil), e.sources...),
+		Jobs:    make([]JobView, 0, len(e.jobs))}
 	for _, job := range e.jobs {
 		view := JobView{Key: job.Key, Revision: job.revision, Reason: job.reason, Enqueued: job.enqueued.UTC()}
 		if !job.started.IsZero() {

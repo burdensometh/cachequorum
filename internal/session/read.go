@@ -68,6 +68,12 @@ func (s *Service) artifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	start := time.Now()
+	if dispute := s.engine.ConditionalDispute(key,
+		r.Header.Get("If-Match"), r.Header.Get("If-None-Match"), r.Header.Get("If-Range")); dispute != nil {
+		outcome := writeDisputeConflict(w, dispute, refresh.DisputeError(dispute))
+		s.recordRead(r, key, dispute.Revision, dispute.Generation, outcome, 0, start)
+		return
+	}
 	selected := s.engine.Select(r.Context(), key, q)
 	head := w.Header()
 	head.Set("X-Cq-Refresh", selected.Refresh)
@@ -77,7 +83,11 @@ func (s *Service) artifact(w http.ResponseWriter, r *http.Request) {
 	}
 	if !selected.Valid() {
 		outcome := sendNoArtifact(w, q, selected)
-		s.recordRead(r, key, selected.Revision, 0, outcome, 0, start)
+		generation := uint64(0)
+		if selected.Dispute != nil {
+			generation = selected.Dispute.Generation
+		}
+		s.recordRead(r, key, selected.Revision, generation, outcome, 0, start)
 		return
 	}
 	defer selected.Lease.Close()
@@ -88,11 +98,53 @@ func (s *Service) artifact(w http.ResponseWriter, r *http.Request) {
 	head.Set("X-Cq-Sources", v.SourceList())
 	head.Set("X-Cq-Freshness", selected.Status)
 	head.Set("X-Cq-Age-Ms", strconv.FormatInt(selected.Age.Milliseconds(), 10))
+	if selected.Dispute != nil {
+		markDisputeHeaders(head, selected.Dispute.Generation)
+	}
 	head.Set("Cache-Control", "private, no-store")
 	bytes, outcome := s.replyArtifact(w, r, selected)
 	s.recordRead(r, key, selected.Revision, v.Generation, outcome, bytes, start)
 }
+
+// markDisputeHeaders identifies the quarantined generation on responses that
+// still carry a body (the degraded old-generation serve). The standard
+// X-Cq-Generation header keeps naming the actually served generation.
+func markDisputeHeaders(h http.Header, generation uint64) {
+	h.Set("X-Cq-Dispute", refresh.CodeDispute)
+	if generation != 0 {
+		h.Set("X-Cq-Disputed-Generation", strconv.FormatUint(generation, 10))
+	}
+}
+
+// writeDisputeConflict reports an explicit 409 for a generation that the
+// quorum layer has found contradictory across mirrors. The disputed body is
+// never sent and a conditional request for that generation is never turned
+// into a 304.
+func writeDisputeConflict(w http.ResponseWriter, dispute *refresh.Dispute, err error) string {
+	generation := uint64(0)
+	if dispute != nil {
+		generation = dispute.Generation
+	}
+	markDisputeHeaders(w.Header(), generation)
+	if generation != 0 {
+		w.Header().Set(contract.GenerationHeader, strconv.FormatUint(generation, 10))
+	}
+	if err == nil {
+		err = refresh.DisputeError(dispute)
+	}
+	contract.Error(w, http.StatusConflict, refresh.CodeDispute, err)
+	return refresh.CodeDispute
+}
 func sendNoArtifact(w http.ResponseWriter, q refresh.Requirement, sel refresh.Selection) string {
+	if errors.Is(sel.Err, contract.ErrDisputed) {
+		dispute := sel.Dispute
+		err := sel.Err
+		if dispute == nil {
+			dispute = &refresh.Dispute{}
+			err = refresh.DisputeError(nil)
+		}
+		return writeDisputeConflict(w, dispute, err)
+	}
 	if q.Mode == refresh.Cached && errors.Is(sel.Err, contract.ErrMissing) {
 		contract.Error(w, http.StatusNotFound, "not-cached", contract.ErrMissing)
 		return "not-cached"
