@@ -112,7 +112,7 @@ func sendNoArtifact(w http.ResponseWriter, q refresh.Requirement, sel refresh.Se
 	if sel.Err == nil {
 		sel.Err = contract.ErrUnavailable
 	}
-	contract.Error(w, http.StatusServiceUnavailable, "freshness-unavailable", sel.Err)
+	contract.ErrorUnavailable(w, "freshness-unavailable", sel.Err, sel.RetryAfter)
 	return "unavailable"
 }
 func (s *Service) replyArtifact(w http.ResponseWriter, r *http.Request, sel refresh.Selection) (int64, string) {

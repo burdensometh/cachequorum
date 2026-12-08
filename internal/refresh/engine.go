@@ -16,9 +16,10 @@ import (
 )
 
 type Result struct {
-	Version contract.Version `json:"version,omitempty"`
-	Code    string           `json:"code"`
-	Err     error            `json:"-"`
+	Version    contract.Version `json:"version,omitempty"`
+	Code       string           `json:"code"`
+	RetryUntil time.Time        `json:"-"`
+	Err        error            `json:"-"`
 }
 
 const (
@@ -28,18 +29,20 @@ const (
 	CodeOlder    = "older"
 	CodeFetch    = "fetch-failed"
 	CodeCommit   = "store-failed"
+	CodePaced    = "paced"
 	CodeShutdown = "shutdown"
 )
 
 type Job struct {
-	Key      string
-	revision uint64
-	config   policy.Settings
-	enqueued time.Time
-	started  time.Time
-	reason   string
-	done     chan struct{}
-	result   Result
+	Key        string
+	revision   uint64
+	config     policy.Settings
+	enqueued   time.Time
+	started    time.Time
+	reason     string
+	paceBypass bool
+	done       chan struct{}
+	result     Result
 }
 
 func (j *Job) Wait(ctx context.Context) (Result, error) {
@@ -88,13 +91,15 @@ type Engine struct {
 	jobs     map[string]*Job
 	active   int
 	blocked  map[string]Failure
+	gate     *probeGate
 	stopped  bool
 }
 
 func New(store *disk.Store, p *policy.Manager, sources []mirror.Source, events *observe.Events, metrics *observe.Metrics) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Engine{store: store, policies: p, sources: append([]mirror.Source(nil), sources...), client: mirror.NewClient(),
-		events: events, metrics: metrics, ctx: ctx, cancel: cancel, jobs: make(map[string]*Job), blocked: make(map[string]Failure)}
+		events: events, metrics: metrics, ctx: ctx, cancel: cancel, jobs: make(map[string]*Job), blocked: make(map[string]Failure),
+		gate: newProbeGate()}
 }
 func (e *Engine) Status() Status {
 	e.mu.Lock()

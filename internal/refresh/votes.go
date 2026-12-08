@@ -32,18 +32,31 @@ func (e *Engine) ballot(ctx context.Context, job *Job) []vote {
 	reports := make(chan vote, len(e.sources))
 	for _, m := range e.sources {
 		go func(s mirror.Source) {
-			t := time.Now()
+			start := time.Now()
+			// Explicit operator-forced refreshes probe immediately; the
+			// read-driven storm path is what the per-key/source pace cap
+			// protects. For gated jobs a source in its failure cooldown is
+			// not contacted at all.
+			if !job.paceBypass && !e.gate.acquire(job.Key, s.Name, start) {
+				e.metrics.Add("origin-pace", s.Name, "throttled", 0, 0)
+				e.events.Add(observe.Event{Kind: "probe-pace", Key: job.Key, Source: s.Name, Outcome: "throttled",
+					Revision: job.revision})
+				reports <- vote{source: s, err: ErrProbePaced}
+				return
+			}
 			a, err := e.client.Probe(ctx, s, job.Key)
-			reports <- vote{source: s, a: a, err: err, duration: time.Since(t)}
+			duration := time.Since(start)
+			e.gate.record(job.Key, s.Name, time.Now(), err)
+			outcome := classify(err)
+			e.metrics.Add("origin-head", s.Name, outcome, duration, 0)
+			e.events.Add(observe.Event{Kind: "origin-head", Key: job.Key, Source: s.Name, Outcome: outcome,
+				Generation: a.Generation, Revision: job.revision, DurationMS: duration.Milliseconds()})
+			reports <- vote{source: s, a: a, err: err, duration: duration}
 		}(m)
 	}
 	responses := make([]vote, 0, len(e.sources))
 	for range e.sources {
 		v := <-reports
-		outcome := classify(v.err)
-		e.metrics.Add("origin-head", v.source.Name, outcome, v.duration, 0)
-		e.events.Add(observe.Event{Kind: "origin-head", Key: job.Key, Source: v.source.Name, Outcome: outcome,
-			Generation: v.a.Generation, Revision: job.revision, DurationMS: v.duration.Milliseconds()})
 		responses = append(responses, v)
 	}
 	return responses

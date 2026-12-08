@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -34,12 +35,31 @@ func JSON(w http.ResponseWriter, status int, value any) {
 }
 
 type Failure struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code         string `json:"code"`
+	Message      string `json:"message"`
+	RetryAfterMS int64  `json:"retry_after_ms,omitempty"`
 }
 
 func Error(w http.ResponseWriter, status int, code string, err error) {
 	JSON(w, status, Failure{Code: code, Message: err.Error()})
+}
+
+// ErrorUnavailable replies with 503 and an actionable retry estimate. The
+// standard Retry-After header carries integer seconds (ceil, at least one for
+// any positive estimate); X-Cq-Retry-After-Ms and the JSON body carry the
+// precise millisecond estimate used by the refresh backoff and probe pace.
+func ErrorUnavailable(w http.ResponseWriter, code string, err error, retryAfter time.Duration) {
+	var retryMS int64
+	if retryAfter > 0 {
+		retryMS = int64(math.Ceil(retryAfter.Seconds() * 1000))
+		if retryMS < 1 {
+			retryMS = 1
+		}
+		h := w.Header()
+		h.Set("Retry-After", strconv.FormatInt((retryMS+999)/1000, 10))
+		h.Set("X-Cq-Retry-After-Ms", strconv.FormatInt(retryMS, 10))
+	}
+	JSON(w, http.StatusServiceUnavailable, Failure{Code: code, Message: err.Error(), RetryAfterMS: retryMS})
 }
 func ReplyError(w http.ResponseWriter, err error) {
 	status, code := http.StatusInternalServerError, "internal"

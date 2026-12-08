@@ -28,6 +28,13 @@ func (e *Engine) saveFailure(job *Job, r Result, now time.Time) {
 	if job.config.RetryDelay() == 0 {
 		return
 	}
+	e.saveFailureUntil(job, r, now, now.Add(job.config.RetryDelay()))
+}
+
+// saveFailureUntil records a failure whose next attempt is bounded by an
+// explicit instant (used by the pace bridge to align the key backoff with the
+// per-source 500ms probe window).
+func (e *Engine) saveFailureUntil(job *Job, r Result, now, until time.Time) {
 	if len(e.blocked) >= blockedLimit {
 		e.pruneBlocked(now)
 		if len(e.blocked) >= blockedLimit {
@@ -41,7 +48,7 @@ func (e *Engine) saveFailure(job *Job, r Result, now time.Time) {
 			delete(e.blocked, victim)
 		}
 	}
-	e.blocked[job.Key] = Failure{Key: job.Key, Code: r.Code, Until: now.Add(job.config.RetryDelay()).UTC(),
+	e.blocked[job.Key] = Failure{Key: job.Key, Code: r.Code, Until: until.UTC(),
 		Revision: job.revision, At: now.UTC(), err: r.Err}
 }
 func (e *Engine) Request(key, reason string, force bool) Admission {
@@ -77,7 +84,8 @@ func (e *Engine) requestAt(key, reason string, force bool, expected uint64) Admi
 		e.metrics.Add("admission", reason, "busy", 0, 0)
 		return Admission{State: "busy", Err: fmt.Errorf("%w: refresh queue full", contract.ErrLimit)}
 	}
-	job := &Job{Key: key, revision: rev, config: settings, enqueued: now, reason: reason, done: make(chan struct{})}
+	job := &Job{Key: key, revision: rev, config: settings, enqueued: now, reason: reason,
+		paceBypass: force, done: make(chan struct{})}
 	e.jobs[key] = job
 	e.pending = append(e.pending, job)
 	e.dispatch(settings.Workers)
@@ -118,7 +126,11 @@ func (e *Engine) work(job *Job) {
 	delete(e.jobs, job.Key)
 	e.active--
 	if r.Err != nil && !e.stopped {
-		e.saveFailure(job, r, time.Now())
+		if r.Code == CodePaced && !r.RetryUntil.IsZero() {
+			e.saveFailureUntil(job, r, time.Now(), r.RetryUntil)
+		} else {
+			e.saveFailure(job, r, time.Now())
+		}
 	}
 	close(job.done)
 	e.dispatch(e.policies.Current().Settings.Workers)

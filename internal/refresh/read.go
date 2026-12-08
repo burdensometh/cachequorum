@@ -25,16 +25,51 @@ type Requirement struct {
 	WaitLimit     *time.Duration
 }
 type Selection struct {
-	Lease    *disk.Lease
-	Age      time.Duration
-	Status   string
-	Refresh  string
-	Revision uint64
-	Prefix   string
-	Err      error
+	Lease      *disk.Lease
+	Age        time.Duration
+	Status     string
+	Refresh    string
+	Revision   uint64
+	Prefix     string
+	RetryAfter time.Duration
+	Err        error
 }
 
 func (s Selection) Valid() bool { return s.Lease != nil }
+
+// RetryHint returns an actionable estimate for how long a strict reader that
+// could not obtain fresh data should wait before retrying. The key failure
+// backoff (the engine's own "wait before another attempt" window) is the
+// primary estimate; otherwise the configured retry delay and finally the
+// fixed per-source probe pace give a bounded fallback.
+func (e *Engine) RetryHint(key string, configured time.Duration) time.Duration {
+	now := time.Now()
+	e.mu.Lock()
+	b, blocked := e.blocked[key]
+	e.mu.Unlock()
+	if blocked && now.Before(b.Until) {
+		if d := b.Until.Sub(now); d > 0 {
+			return d
+		}
+	}
+	if configured > 0 {
+		return configured
+	}
+	return probePaceInterval
+}
+
+// backoffHint turns an Admission backoff receipt into a remaining wait.
+func backoffHint(failure Failure, now time.Time, fallback time.Duration) time.Duration {
+	if !failure.Until.IsZero() && now.Before(failure.Until) {
+		if d := failure.Until.Sub(now); d > 0 {
+			return d
+		}
+	}
+	if fallback > 0 {
+		return fallback
+	}
+	return probePaceInterval
+}
 func durationLimit(value time.Duration, limit *time.Duration) time.Duration {
 	if limit != nil {
 		return min(value, *limit)
@@ -79,16 +114,21 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 		current.Refresh = enqueue.State
 		return current
 	}
+	retry := c.RetryDelay()
 	if enqueue.Job == nil {
 		base.Err = enqueue.Err
 		if enqueue.Failure.Code != "" {
 			base.Refresh = enqueue.Failure.Code
+			base.RetryAfter = backoffHint(enqueue.Failure, time.Now(), retry)
+		} else {
+			base.RetryAfter = e.RetryHint(key, retry)
 		}
 		return base
 	}
 	wait := durationLimit(c.ReadWait(), q.WaitLimit)
 	if wait <= 0 {
 		base.Err = unavailable("refresh is in progress")
+		base.RetryAfter = e.RetryHint(key, retry)
 		return base
 	}
 	attempt, cancel := context.WithTimeout(ctx, wait)
@@ -97,6 +137,7 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	if err != nil {
 		base.Err = fmt.Errorf("%w: foreground wait: %v", contract.ErrUnavailable, err)
 		base.Refresh = "waiting"
+		base.RetryAfter = e.RetryHint(key, retry)
 		return base
 	}
 	base.Refresh = result.Code
@@ -107,5 +148,6 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	if result.Err != nil {
 		current.Err = result.Err
 	}
+	current.RetryAfter = e.RetryHint(key, retry)
 	return current
 }

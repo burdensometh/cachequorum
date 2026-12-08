@@ -70,6 +70,13 @@ func (e *Engine) run(job *Job) Result {
 	cancel()
 	group, failure := selectWinner(votes, job.config.Quorum, current)
 	if failure.Err != nil {
+		// Every source was inside its 500ms failure cooldown: no origin was
+		// contacted this round. Bridge the key backoff to the gate's
+		// resumption instant instead of stacking another retry delay.
+		if allPaced(votes) {
+			return Result{Code: CodePaced, Err: ErrProbePaced,
+				RetryUntil: e.gate.resumption(job.Key, e.sources)}
+		}
 		return failure
 	}
 	v := contract.Version{Artifact: group.meta, PolicyRevision: job.revision, Sources: make([]string, 0, len(group.voters))}
