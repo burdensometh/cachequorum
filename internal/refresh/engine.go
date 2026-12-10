@@ -65,6 +65,7 @@ type Status struct {
 	Backoffs int             `json:"backoffs"`
 	Sources  []mirror.Source `json:"sources"`
 	Jobs     []JobView       `json:"jobs"`
+	Shares   []ShareView     `json:"shares"`
 }
 type JobView struct {
 	Key      string     `json:"key"`
@@ -89,12 +90,15 @@ type Engine struct {
 	active   int
 	blocked  map[string]Failure
 	stopped  bool
+	hub      *shareHub
 }
 
 func New(store *disk.Store, p *policy.Manager, sources []mirror.Source, events *observe.Events, metrics *observe.Metrics) *Engine {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Engine{store: store, policies: p, sources: append([]mirror.Source(nil), sources...), client: mirror.NewClient(),
+	e := &Engine{store: store, policies: p, sources: append([]mirror.Source(nil), sources...), client: mirror.NewClient(),
 		events: events, metrics: metrics, ctx: ctx, cancel: cancel, jobs: make(map[string]*Job), blocked: make(map[string]Failure)}
+	e.hub = newShareHub(e)
+	return e
 }
 func (e *Engine) Status() Status {
 	e.mu.Lock()
@@ -116,6 +120,7 @@ func (e *Engine) Status() Status {
 		}
 		return s.Jobs[i].Key < s.Jobs[j].Key
 	})
+	s.Shares = e.hub.snapshot()
 	return s
 }
 func (e *Engine) Backoffs() []Failure {

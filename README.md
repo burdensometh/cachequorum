@@ -2,6 +2,8 @@
 
 CacheQuorum is a loopback service for reading immutable build artifacts from a cache backed by three independent mirrors. Mirrors hold real artifact files and publish a generation for each key. The cache groups source responses by generation, size and SHA-256, verifies a matching body before installing it, and keeps the latest verified copy available within an explicit age policy. Readers can keep HTTP/1.1 connections open while operators change the policy and mirrors publish.
 
+When one batch release gives different keys byte-identical bodies (possibly under different generations), concurrent refreshes coalesce on the body identity `(size, SHA-256)`: the complete verified body is transferred from the mirrors only once and promoted into the content-addressed object pool. Each key still runs its own mirror ballot for its own generation and wins its own quorum of source tickets before joining, and each key installs its own verification receipt (its generation, source list and verified timestamp). The shared transfer is run by a hub-owned state machine whose candidate sources are the union of all participants' valid tickets, with failover between them; it is not bound to any one key's request context or wait budget, so the initiating request disconnecting or one key's wait expiring only detaches that key while other ticket-holding keys complete. A key that never wins a quorum cannot join the share and cannot read success through a body another key transferred. `GET /ops/status` exposes active `refresh.shares`, and the `share-join` / `share-complete` events record participation and the single shared transfer.
+
 ## Running the lab
 
 Use Go 1.23 or newer and the standard library. The demonstration needs Linux and Python 3.9 or newer.
@@ -11,6 +13,8 @@ go test -count=1 ./...
 go build -trimpath -o /tmp/cachequorum ./cmd/cachequorum
 python3 -B scripts/smoke.py --binary /tmp/cachequorum
 ```
+
+`python3 -B scripts/share_check.py --binary /tmp/cachequorum` exercises the cross-key sharing rules end to end: one transfer for identical bodies across keys with different generations, failover from a truncating candidate, survival of the initiator's detachment, and denial of a key without a quorum ticket.
 
 The demo starts three mirror processes and one cache process with separately assigned loopback ports. It writes reproducible binary contents, checks hashes, changes profiles and policy, and keeps two readers connected during recovery. It prints original connection and process identities, mirror requests and bytes, physical file count, and Linux process I/O.
 
