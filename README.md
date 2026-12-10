@@ -65,6 +65,6 @@ Read headers include `X-Cq-Generation`, `X-Cq-SHA256`, `X-Cq-Sources`, `X-Cq-Age
 | `POST /ops/revalidate` | Preview or admit one page of known keys by age, prefix and lookahead. Use the preview revision as `if_revision` for execution. |
 | `GET /ops/inspect/{key}` | Borrow and independently hash the body, optionally using a retained `generation`. |
 | `POST /ops/scrub` | Hash cached bodies within byte and time budgets and report missing or corrupt files. |
-| `POST /ops/sweep` | Preview or reclaim retired objects using `keep`, `min_age_ms`, `limit`, `prefix` and `dry_run`. |
+| `POST /ops/sweep` | Two-phase reclamation. A request without `commit` returns a read-only preview naming each receipt and body that would be removed, the exact bytes freed, and a `state_token`. Echo the token with `commit:true` plus the preview's `receipts` and `objects` to execute. If a new reference or read lease changes the cache in between, the commit returns 409 and removes nothing; re-run the preview. Options are `keep`, `min_age_ms`, `limit` and `prefix`. |
 
 Staged bodies, content-addressed objects and current receipts have separate disk paths. A replacement preserves the previous receipt as history. Each response borrows an open file for its selected generation. Sweep removes an unreferenced body after its retained versions and active read leases are gone. An event cursor gap signals overwritten events. The application counters describe attempts and transfers. Procfs measures process operations, including data served from the page cache.

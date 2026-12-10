@@ -84,10 +84,33 @@ def exercise(lab):
     assert len(list(cached.glob("*.blob"))) == 2
     compared = lab.cache.call("GET", "/ops/origins").require(200).json()
     assert compared["complete"] and compared["rows"][0]["origin_state"] == "generation-divergence", compared
-    preview = lab.cache.call("POST", "/ops/sweep", {"keep": 1, "min_age_ms": 0, "dry_run": True}).require(200).json()
-    assert preview["reclaimable_objects"] == 1 and preview["removed_objects"] == 0, preview
-    sweep = lab.cache.call("POST", "/ops/sweep", {"keep": 1, "min_age_ms": 0}).require(200).json()
+
+    # Phase 1: a preview is read-only and names every receipt and body
+    # this run would remove, plus a token that pins the observed state.
+    sweep_query = {"keep": 1, "min_age_ms": 0}
+    preview = lab.cache.call("POST", "/ops/sweep", sweep_query).require(200).json()
+    assert preview["state_token"], preview
+    assert preview["report"]["removed_objects"] == 0, preview
+    assert preview["report"]["reclaimable_objects"] == 1, preview
+    assert len(preview["receipts"]) == 1 and len(preview["objects"]) == 1, preview
+    assert preview["objects"][0]["bytes"] == len(one), preview
+    assert len(list(cached.glob("*.blob"))) == 2, "preview must not touch the disk"
+
+    # A commit echoes the token and the exact approved removal lists.
+    sweep = lab.cache.call("POST", "/ops/sweep", {
+        **sweep_query, "commit": True, "state_token": preview["state_token"],
+        "receipts": preview["receipts"], "objects": preview["objects"],
+    }).require(200).json()
     assert sweep["removed_objects"] == 1 and len(list(cached.glob("*.blob"))) == 1, sweep
+
+    # The old token is now spent: reusing it must ask for a new preview
+    # instead of deleting a partial set against changed state.
+    stale = lab.cache.call("POST", "/ops/sweep", {
+        **sweep_query, "commit": True, "state_token": preview["state_token"],
+        "receipts": preview["receipts"], "objects": preview["objects"],
+    }).require(409).json()
+    assert stale["code"] == "conflict" and len(list(cached.glob("*.blob"))) == 1, stale
+
     io = lab.cache.call("GET", "/ops/io").require(200).json()
     assert io["pid"] == lab.cache.pid and io["io"]["syscr"] > 0
     counts = lab.mirror_stats()
