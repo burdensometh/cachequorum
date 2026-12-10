@@ -81,7 +81,7 @@ func coalesce(votes []vote) []agreement {
 	})
 	return result
 }
-func selectWinner(votes []vote, quorum int, old contract.Version) (agreement, Result) {
+func selectWinner(votes []vote, quorum int, old contract.Version, localBodyUsable bool) (agreement, Result) {
 	groups := coalesce(votes)
 	for i, g := range groups {
 		if len(g.voters) < quorum {
@@ -90,8 +90,17 @@ func selectWinner(votes []vote, quorum int, old contract.Version) (agreement, Re
 		if i+1 < len(groups) && groups[i+1].meta.Generation == g.meta.Generation && len(groups[i+1].voters) >= quorum {
 			return agreement{}, Result{Code: CodeNoQuorum, Err: unavailable("incompatible quorums")}
 		}
-		if old.Generation > g.meta.Generation || old.Generation == g.meta.Generation && !old.SameVersion(g.meta) {
+		if old.Generation > g.meta.Generation {
 			return agreement{}, Result{Code: CodeOlder, Err: unavailable("source agreement cannot replace current version")}
+		}
+		if old.Generation == g.meta.Generation && !old.SameVersion(g.meta) {
+			return agreement{}, Result{Code: CodeOlder, Err: unavailable("source agreement cannot replace current version")}
+		}
+		// Same generation with identical metadata is normally a no-op. It is a
+		// legitimate restore only while the local body is missing or isolated
+		// by a failed verification; otherwise there is nothing to repair.
+		if old.Generation == g.meta.Generation && localBodyUsable {
+			return agreement{}, Result{Code: CodeOlder, Err: unavailable("current generation already verified")}
 		}
 		return g, Result{}
 	}

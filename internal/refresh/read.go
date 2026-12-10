@@ -2,6 +2,7 @@ package refresh
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -25,13 +26,14 @@ type Requirement struct {
 	WaitLimit     *time.Duration
 }
 type Selection struct {
-	Lease    *disk.Lease
-	Age      time.Duration
-	Status   string
-	Refresh  string
-	Revision uint64
-	Prefix   string
-	Err      error
+	Lease        *disk.Lease
+	Age          time.Duration
+	Status       string
+	Refresh      string
+	Revision     uint64
+	Prefix       string
+	LocalCorrupt bool
+	Err          error
 }
 
 func (s Selection) Valid() bool { return s.Lease != nil }
@@ -41,10 +43,25 @@ func durationLimit(value time.Duration, limit *time.Duration) time.Duration {
 	}
 	return value
 }
+
+// localCorruption reports whether the failure to borrow is a confirmed local
+// integrity problem (isolated body or a size mismatch Borrow just quarantined),
+// as opposed to a plain miss. Such a body can never satisfy a read, even a
+// conditional one, and must trigger recovery rather than be served.
+func localCorruption(err error) bool {
+	return errors.Is(err, contract.ErrCorrupt)
+}
+
 func choose(store *disk.Store, key string, q Requirement, c policy.Settings, base Selection, canStale bool) Selection {
 	lease, err := store.Borrow(key, 0)
 	if err != nil {
 		base.Err = err
+		base.LocalCorrupt = localCorruption(err)
+		if base.LocalCorrupt {
+			// No verified local copy exists for this key until a refresh restores
+			// one; never fall back to stale serving of the isolated body.
+			base.Status = ""
+		}
 		return base
 	}
 	age := lease.Version.Age(time.Now())
@@ -70,10 +87,21 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	base := Selection{Revision: revision, Prefix: prefix, Refresh: "none"}
 	keepStale := q.Mode == Cached || q.Mode == Available && c.StaleOnError
 	current := choose(e.store, key, q, c, base, keepStale)
-	if q.Mode == Cached || current.Valid() && current.Status == "fresh" {
+	// A confirmed corrupt local body is never a valid selection regardless of
+	// read mode: the request must fail until a verified body is restored.
+	if current.LocalCorrupt {
+		current.Lease = nil
+		current.Status = ""
+	}
+	if q.Mode == Cached {
+		// Cached mode never contacts mirrors. A corrupt isolated body therefore
+		// surfaces as strict unavailability rather than a silent bad read.
 		return current
 	}
-	enqueue := e.Request(key, "read", false)
+	if current.Valid() && current.Status == "fresh" {
+		return current
+	}
+	enqueue := e.Request(key, "read", current.LocalCorrupt)
 	base.Refresh = enqueue.State
 	if current.Valid() {
 		current.Refresh = enqueue.State
@@ -81,6 +109,7 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	}
 	if enqueue.Job == nil {
 		base.Err = enqueue.Err
+		base.LocalCorrupt = current.LocalCorrupt
 		if enqueue.Failure.Code != "" {
 			base.Refresh = enqueue.Failure.Code
 		}
@@ -89,6 +118,7 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	wait := durationLimit(c.ReadWait(), q.WaitLimit)
 	if wait <= 0 {
 		base.Err = unavailable("refresh is in progress")
+		base.LocalCorrupt = current.LocalCorrupt
 		return base
 	}
 	attempt, cancel := context.WithTimeout(ctx, wait)
@@ -97,10 +127,15 @@ func (e *Engine) Select(ctx context.Context, key string, q Requirement) Selectio
 	if err != nil {
 		base.Err = fmt.Errorf("%w: foreground wait: %v", contract.ErrUnavailable, err)
 		base.Refresh = "waiting"
+		base.LocalCorrupt = current.LocalCorrupt
 		return base
 	}
 	base.Refresh = result.Code
 	current = choose(e.store, key, q, c, base, keepStale)
+	if current.LocalCorrupt {
+		current.Lease = nil
+		current.Status = ""
+	}
 	if current.Valid() {
 		return current
 	}

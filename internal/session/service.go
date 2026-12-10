@@ -109,6 +109,7 @@ func (s *Service) ops() http.Handler {
 	ops.HandleFunc("GET /ops/window", s.window)
 	ops.HandleFunc("POST /ops/revalidate", s.revalidate)
 	ops.HandleFunc("POST /ops/scrub", s.scrub)
+	ops.HandleFunc("GET /ops/quarantine", s.quarantine)
 	ops.HandleFunc("GET /ops/origins", s.compareOrigins)
 	ops.HandleFunc("GET /ops/dependencies", s.mirrorHealth)
 	ops.HandleFunc("GET /ops/decision/{key}", s.explain)

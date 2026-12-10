@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"net/http"
+	"sort"
 	"time"
 
 	"cachequorum/internal/contract"
@@ -51,4 +52,10 @@ func (s *Service) scrub(w http.ResponseWriter, r *http.Request) {
 	s.metrics.Add("disk", "scrub", outcome, elapsed, report.BytesRead)
 	s.events.Add(observe.Event{Kind: "scrub", Outcome: outcome, Bytes: report.BytesRead, DurationMS: elapsed.Milliseconds()})
 	contract.JSON(w, http.StatusOK, report)
+}
+
+func (s *Service) quarantine(w http.ResponseWriter, _ *http.Request) {
+	markers := s.store.QuarantinePage()
+	sort.Slice(markers, func(i, j int) bool { return markers[i].Digest < markers[j].Digest })
+	contract.JSON(w, http.StatusOK, map[string]any{"quarantined": len(markers), "items": markers})
 }

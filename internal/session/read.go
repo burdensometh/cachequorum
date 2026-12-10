@@ -101,6 +101,12 @@ func sendNoArtifact(w http.ResponseWriter, q refresh.Requirement, sel refresh.Se
 		contract.Error(w, http.StatusNotFound, refresh.CodeAbsent, contract.ErrMissing)
 		return refresh.CodeAbsent
 	}
+	// A locally confirmed corrupt body could not be restored. Mirrors were
+	// contacted, so this is a bad-gateway integrity failure, never a 200/304.
+	if sel.LocalCorrupt && errors.Is(sel.Err, contract.ErrCorrupt) {
+		contract.Error(w, http.StatusBadGateway, "corrupt", sel.Err)
+		return "corrupt"
+	}
 	if sel.Refresh == refresh.CodeFetch && errors.Is(sel.Err, contract.ErrCorrupt) {
 		contract.Error(w, http.StatusBadGateway, refresh.CodeFetch, sel.Err)
 		return "bad-origin"
@@ -150,13 +156,28 @@ func (s *Service) replyArtifact(w http.ResponseWriter, r *http.Request, sel refr
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	defer rc.SetWriteDeadline(time.Time{})
+	// Borrow already recomputed the full digest before handing over the lease
+	// and quarantined any object that failed, so a body reaching here is verified.
+	// Full-body deliveries still re-hash as they stream as defence in depth: a
+	// decay that occurs after borrow aborts the transfer and re-isolates the
+	// object rather than silently completing a 200 with wrong bytes.
 	w.WriteHeader(status)
-	n, err := io.Copy(w, sel.Lease.Reader(start, length))
-	if err != nil || n != length {
+	var n int64
+	var err error
+	if status == http.StatusOK && start == 0 && length == meta.Size {
+		n, err = sel.Lease.CopyVerifiedTo(w)
+	} else {
+		n, err = io.Copy(w, sel.Lease.Reader(start, length))
+	}
+	if err != nil {
+		return n, "corrupt"
+	}
+	if n != length {
 		return n, "write-error"
 	}
 	return n, sel.Status
 }
+
 func (s *Service) recordRead(r *http.Request, key string, rev, generation uint64, outcome string, n int64, start time.Time) {
 	elapsed := time.Since(start)
 	s.metrics.Add("read", r.Method, outcome, elapsed, n)

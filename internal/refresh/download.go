@@ -65,10 +65,26 @@ func (e *Engine) fetch(ctx context.Context, a contract.Artifact, v vote) (*disk.
 }
 func (e *Engine) run(job *Job) Result {
 	current, _ := e.store.Current(job.Key)
+	// Establish the true usability of the local body before choosing a winner.
+	// Presence (name + size) is not proof of integrity: equal-length corruption
+	// keeps the size valid while changing the digest. A failed verification
+	// quarantines the object here, so a same-generation mirror agreement can act
+	// as an online restore instead of being rejected as an already-current no-op.
+	localBodyUsable := false
+	if current.Generation != 0 {
+		switch err := e.store.VerifyPresent(current.Artifact); {
+		case err == nil:
+			localBodyUsable = true
+		case errors.Is(err, contract.ErrMissing) || errors.Is(err, contract.ErrCorrupt):
+			localBodyUsable = false
+		default:
+			return Result{Code: CodeCommit, Err: err}
+		}
+	}
 	probe, cancel := context.WithTimeout(e.ctx, job.config.ProbeTime())
 	votes := e.ballot(probe, job)
 	cancel()
-	group, failure := selectWinner(votes, job.config.Quorum, current)
+	group, failure := selectWinner(votes, job.config.Quorum, current, localBodyUsable)
 	if failure.Err != nil {
 		return failure
 	}
@@ -78,7 +94,19 @@ func (e *Engine) run(job *Job) Result {
 	}
 	sort.Strings(v.Sources)
 	var staged *disk.Staged
-	if !e.store.Present(v.Artifact) {
+	// Re-hash the target object unless it is byte-identical to the current body
+	// that was just verified above (same digest means the same content object).
+	// Presence (name + size) is never trusted on its own: a missing or isolated
+	// object forces a fresh download, which verifies every byte before install.
+	alreadyVerified := current.Generation != 0 && current.SameBytes(v.Artifact) && localBodyUsable
+	verifyErr := error(nil)
+	if !alreadyVerified {
+		verifyErr = e.store.VerifyPresent(v.Artifact)
+	}
+	if verifyErr != nil && !errors.Is(verifyErr, contract.ErrMissing) && !errors.Is(verifyErr, contract.ErrCorrupt) {
+		return Result{Code: CodeCommit, Err: verifyErr}
+	}
+	if verifyErr != nil {
 		fetch, cancel := context.WithTimeout(e.ctx, job.config.FetchTime())
 		var err error
 		staged, err = e.download(fetch, job, group)

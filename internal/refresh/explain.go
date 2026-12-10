@@ -14,6 +14,7 @@ type Explanation struct {
 	MatchedPrefix  string            `json:"matched_prefix,omitempty"`
 	Cached         *contract.Version `json:"cached,omitempty"`
 	BodyPresent    bool              `json:"body_present"`
+	Quarantined    bool              `json:"quarantined"`
 	AgeMS          *int64            `json:"age_ms,omitempty"`
 	FreshWithinMS  int64             `json:"fresh_within_ms"`
 	StaleWithinMS  int64             `json:"stale_within_ms"`
@@ -42,10 +43,13 @@ func (e *Engine) Explain(key string, q Requirement) Explanation {
 		ms := age.Milliseconds()
 		out.Cached = &current
 		out.AgeMS = &ms
+		out.Quarantined = e.store.Quarantined(current.Digest)
 		out.BodyPresent = e.store.Present(current.Artifact)
 		switch {
 		case current.Generation < q.MinGeneration:
 			out.Reason = "generation-too-old"
+		case out.Quarantined:
+			out.Reason = "body-quarantined"
 		case !out.BodyPresent:
 			out.Reason = "body-missing"
 		case age <= freshness:

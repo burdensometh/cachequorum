@@ -82,7 +82,12 @@ func (s *Store) ensureObject(v contract.Version, file *Staged) error {
 	if err := os.Rename(file.path, s.object(v.Digest)); err != nil {
 		return err
 	}
-	return contract.SyncDir(s.objects())
+	if err := contract.SyncDir(s.objects()); err != nil {
+		return err
+	}
+	// The staged body passed full digest verification before reaching here.
+	// Only a freshly verified replacement may lift the quarantine for this digest.
+	return s.releaseQuarantineLocked(v.Digest)
 }
 func (s *Store) Install(v contract.Version, file *Staged) error {
 	if err := v.Check(); err != nil {

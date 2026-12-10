@@ -15,6 +15,7 @@ type Usage struct {
 	Bytes          int64 `json:"bytes"`
 	Limit          int64 `json:"limit"`
 	Reclaimable    int64 `json:"reclaimable"`
+	Quarantined    int   `json:"quarantined"`
 	OpenReaders    int   `json:"open_readers"`
 	MissingCurrent int   `json:"missing_current"`
 }
@@ -77,7 +78,8 @@ func (s *Store) Usage() (Usage, error) {
 	if err != nil {
 		return Usage{}, err
 	}
-	u := Usage{Keys: len(s.keys), Objects: len(objects), Bytes: totalBytes(objects), Limit: s.maxBytes}
+	u := Usage{Keys: len(s.keys), Objects: len(objects), Bytes: totalBytes(objects),
+		Limit: s.maxBytes, Quarantined: len(s.quarantine)}
 	live := s.roots()
 	for digest, size := range objects {
 		if _, ok := live[digest]; !ok {

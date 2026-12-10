@@ -27,13 +27,14 @@ type versionID struct {
 	generation uint64
 }
 type Store struct {
-	root     string
-	mu       sync.Mutex
-	keys     map[string]*keyState
-	pinned   map[string]int
-	readers  map[versionID]int
-	maxBytes int64
-	maxKeys  int
+	root       string
+	mu         sync.Mutex
+	keys       map[string]*keyState
+	pinned     map[string]int
+	readers    map[versionID]int
+	quarantine map[string]*QuarantineMarker
+	maxBytes   int64
+	maxKeys    int
 }
 
 func Open(root string, maxBytes int64, maxKeys int) (*Store, error) {
@@ -41,13 +42,17 @@ func Open(root string, maxBytes int64, maxKeys int) (*Store, error) {
 		return nil, fmt.Errorf("%w: disk budget must fit one supported artifact", contract.ErrInvalid)
 	}
 	s := &Store{root: root, keys: make(map[string]*keyState), pinned: make(map[string]int),
-		readers: make(map[versionID]int), maxBytes: maxBytes, maxKeys: maxKeys}
-	for _, dir := range []string{s.root, s.objects(), s.catalog(), s.stageDir()} {
+		readers: make(map[versionID]int), quarantine: make(map[string]*QuarantineMarker),
+		maxBytes: maxBytes, maxKeys: maxKeys}
+	for _, dir := range []string{s.root, s.objects(), s.catalog(), s.stageDir(), s.quarantineDir()} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
 	}
 	if err := s.recover(); err != nil {
+		return nil, err
+	}
+	if err := s.loadQuarantine(); err != nil {
 		return nil, err
 	}
 	return s, nil
@@ -71,6 +76,9 @@ func (s *Store) Current(key string) (contract.Version, bool) {
 	return state.current.Clone(), true
 }
 func (s *Store) present(a contract.Artifact) bool {
+	if s.quarantine[a.Digest] != nil {
+		return false
+	}
 	st, err := os.Stat(s.object(a.Digest))
 	return err == nil && st.Mode().IsRegular() && st.Size() == a.Size
 }
